@@ -1,126 +1,147 @@
-# TechDeals AI
+# PromoFinder
 
-**Plataforma inteligente de busca, monitoramento e recomendação de promoções de tecnologia.**
+**Plataforma multiplataforma (Web e Android) de busca e monitoramento de promoções de hardware, componentes eletrônicos e periféricos.**
 
-Pesquise produtos no Mercado Livre em linguagem natural, monitore o histórico de preços e receba alertas quando um produto atingir seu preço alvo — tudo com auxílio de inteligência artificial.
+Pesquise peças de computador e periféricos em tempo real com preços do Google Shopping Brasil via **SerpApi**, acompanhe ofertas ranqueadas por desconto e sincronize favoritos e alertas de preço entre o navegador e o aplicativo Android.
 
 ---
 
 ## Stack
 
 | Camada | Tecnologia |
-|---|---|
-| Backend | Python 3.15 · FastAPI · SQLAlchemy (async) · Alembic |
-| Banco de dados | PostgreSQL 15 |
-| Filas | Celery + Redis |
-| Frontend | React 18 · TypeScript · Vite · Tailwind CSS |
-| IA | Google Gemini (opcional; busca no Mercado Livre funciona sem IA) |
-| Containers | Docker Compose |
+| :--- | :--- |
+| **Backend** | Python 3.12 · FastAPI · SQLAlchemy (Async) · Pydantic v2 |
+| **Banco de dados** | SQLite (`aiosqlite`) automático local (compatível com PostgreSQL) |
+| **Busca de Produtos** | SerpApi (`google_shopping` — Brasil, filtrado para hardware e periféricos) |
+| **Frontend Web** | React 18 · TypeScript · Vite · Tailwind CSS |
+| **Mobile** | Android Nativo · Java · XML · Retrofit · Gson |
+| **Containers** | Docker & Docker Compose (opcional) |
 
 ---
 
-## Início rápido
+## Pré-requisitos
 
-### 1. Pré-requisitos
+Antes de iniciar, tenha instalado na máquina:
 
-- Docker e Docker Compose
-- (Opcional) Python 3.11+ + Node 20 para desenvolvimento local
+1. **Python 3.11 ou superior** (recomendado: Python 3.12)
+2. **Node.js 18 ou superior** (com `npm`)
+3. **Android Studio** *(opcional — necessário apenas para executar o aplicativo mobile)*
+4. **Docker Desktop** *(opcional — caso prefira subir via containers)*
+5. Uma chave gratuita da **SerpApi**:
+   * Crie uma conta gratuita em [serpapi.com](https://serpapi.com/users/sign_up).
+   * Copie a sua **Private API Key** no painel inicial.
 
-### 2. Configurar variáveis de ambiente
+---
 
-```bash
-cp .env.example .env
-# Edite .env e preencha pelo menos SECRET_KEY e as credenciais MELI
+## 1. Configurar variáveis de ambiente (`.env`)
+
+Na pasta raiz do projeto (`promofinder/`), crie ou edite o arquivo `.env` com base no `.env.example`:
+
+```env
+APP_ENV=development
+APP_DEBUG=true
+
+# Chave secreta JWT (gere uma string aleatória segura)
+SECRET_KEY=promofinder-secret-key-2026
+
+# Chave da SerpApi (obrigatória para buscar ofertas reais)
+SERPAPI_API_KEY=cole_sua_chave_serpapi_aqui
+SERPAPI_COUNTRY=br
+SERPAPI_LANGUAGE=pt
+SERPAPI_LOCATION=Brazil
+SERPAPI_CACHE_TTL_SECONDS=3600
+
+# Origens liberadas no CORS para o frontend Web
+BACKEND_CORS_ORIGINS=["http://localhost:5173","[http://127.0.0.1:5173](http://127.0.0.1:5173)"]
 ```
 
-Variáveis obrigatórias:
+### Variáveis principais
 
 | Variável | Descrição |
-|---|---|
-| `SECRET_KEY` | Chave secreta JWT (gere com `openssl rand -hex 32`) |
-| `MELI_CLIENT_ID` | App ID do Mercado Livre |
-| `MELI_CLIENT_SECRET` | Secret do app Mercado Livre |
+| :--- | :--- |
+| `SECRET_KEY` | Chave secreta usada na assinatura dos tokens JWT |
+| `SERPAPI_API_KEY` | Private API Key da conta SerpApi para consultas no Google Shopping Brasil |
+| `SERPAPI_CACHE_TTL_SECONDS` | Tempo de cache em memória das buscas (padrão: `3600` segundos) para economizar créditos |
 
-Para evitar conflitos de portas com outra aplicação Docker, `.env` aceita
-`FRONTEND_PORT`, `BACKEND_PORT`, `POSTGRES_PORT` e `REDIS_PORT`. Os valores
-padrão são `5173`, `8000`, `5432` e `6379`, respectivamente.
+> **Escopo das buscas e banco local:** As consultas são filtradas automaticamente pelo módulo `product_relevance.py` para retornar apenas **hardware, componentes eletrônicos e periféricos** (placas de vídeo, processadores, memórias RAM, SSDs, fontes, gabinetes, monitores, mouses, teclados, headsets etc.), descartando itens fora de categoria. Não é necessário instalar PostgreSQL ou Redis para rodar localmente: o backend cria o arquivo `backend/promofinder.db` e todas as tabelas automaticamente na inicialização.
 
-Para conectar a conta do Mercado Livre, cadastre no portal de desenvolvedores a URL de retorno
-configurada em `MELI_REDIRECT_URI`. No perfil da aplicação, clique em **Conectar Mercado Livre**.
-No Compose local, use `http://localhost:<FRONTEND_PORT>/auth/mercadolivre/callback`
-(`http://localhost:5174/auth/mercadolivre/callback` nesta configuração). URLs temporárias
-de túneis, como `trycloudflare.com`, precisam estar ativas e cadastradas exatamente como
-`MELI_REDIRECT_URI`; elas podem mudar ou expirar.
-O backend troca o código OAuth e guarda os tokens no Redis; não exponha o `MELI_CLIENT_SECRET`
-nem os tokens no frontend. Em produção, use Redis privado e persistente.
+---
 
-Variáveis opcionais para IA:
+## 2. Desenvolvimento local (sem Docker)
 
-| Variável | Descrição |
-|---|---|
-| `AI_PROVIDER` | `gemini` ou `disabled` |
-| `GEMINI_API_KEY` | Chave da API Google Gemini |
-| `GEMINI_MODEL` | Modelo Gemini (padrão: `gemini-3.8-flash`) |
-| `MELI_COLLECTION_QUERIES` | Termos separados por vírgula (padrão: componentes de PC, monitores, mouses e teclados) |
+### Backend (FastAPI)
 
-O worker e o Celery Beat coletam um termo a cada cinco minutos, em rodízio pela lista
-configurada, evitando executar todas as buscas na mesma rodada. A busca ao vivo pela tela
-**Buscar** consulta o Mercado Livre imediatamente e não depende do Gemini.
-As categorias e ofertas exibidas são limitadas a peças de PC e periféricos. Livros,
-instrumentos musicais, cabos, adaptadores, capas, cases, suportes e itens infantis são
-descartados ou ocultados.
-O idioma pode ser alterado entre português, inglês e espanhol no cabeçalho; tema claro/escuro
-e idioma ficam salvos neste dispositivo.
-Se o Mercado Livre retornar HTTP 403, conecte uma conta autorizada em **Perfil > Mercado Livre**.
-Para a coleta periódica, deixe worker e Beat ativos.
+Abra um terminal na pasta `promofinder/backend` e execute:
 
-### 3. Subir os containers
+**Windows (PowerShell):**
+```powershell
+py -3.12 -m venv venv
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+pip install aiosqlite
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+*(Caso precise recriar um ambiente virtual antigo antes, rode `deactivate` e `Remove-Item -Recurse -Force venv`).*
+
+**Linux / macOS:**
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+pip install aiosqlite
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+### Frontend Web (React + Vite)
+
+Em um **segundo terminal**, acesse `promofinder/frontend` e inicie o servidor de desenvolvimento:
 
 ```bash
-docker compose up --build
+npm install
+npm run dev
 ```
 
 | Serviço | URL |
-|---|---|
-| Frontend | http://localhost:5173 |
-| Backend API | http://localhost:8000 |
-| Swagger UI | http://localhost:8000/docs |
-| ReDoc | http://localhost:8000/redoc |
+| :--- | :--- |
+| **Frontend Web** | http://localhost:5173 |
+| **Backend API** | http://localhost:8000 |
+| **Swagger UI (Docs)** | http://localhost:8000/docs |
+| **ReDoc** | http://localhost:8000/redoc |
 
-### 4. Aplicar migrations
-
-```bash
-docker compose exec backend alembic upgrade head
-```
+O Vite já está configurado para fazer proxy de `/api` para `http://localhost:8000`. O idioma da interface (português, inglês e espanhol) e o tema claro/escuro podem ser alternados no cabeçalho.
 
 ---
 
-## Desenvolvimento local (sem Docker)
+## 3. Subir com Docker Compose (opcional)
 
-### Backend
-
-```bash
-cd backend
-python -m venv .venv
-.venv\Scripts\activate          # Windows
-pip install -r requirements.txt
-
-# Configure DATABASE_URL, REDIS_URL, CELERY_BROKER_URL e CELERY_RESULT_BACKEND
-# para usar localhost ao executar sem Docker
-# e as demais variáveis em .env
-
-uvicorn app.main:app --reload
-```
-
-### Frontend
+Com o **Docker Desktop** em execução, pare eventuais processos locais nas portas `8000` e `5173` e execute na raiz `promofinder/`:
 
 ```bash
-cd frontend
-npm install
-npm run dev                     # http://localhost:5173
+docker compose up --build -d
 ```
 
-O Vite está configurado para fazer proxy de `/api` para `http://localhost:8000`, então o backend e frontend coexistem sem CORS no desenvolvimento.
+* O banco SQLite fica persistido localmente em `./backend/data/promofinder.db`.
+* O Nginx do container frontend faz proxy automático de `/api/` para o container `backend:8000`.
+* Para acompanhar os logs: `docker compose logs -f`
+* Para encerrar os containers: `docker compose down`
+
+---
+
+## 4. Integração com o aplicativo Android (`promofinder-cell`)
+
+O aplicativo Android em Java consome diretamente a API REST do backend (`GET /api/v1/products/search/live`, `GET /api/v1/deals`, `/api/v1/auth/...` e `/api/v1/users/...`), compartilhando os mesmos usuários, favoritos e alertas de preço da versão Web.
+
+1. Certifique-se de que o backend está rodando com `--host 0.0.0.0` na porta `8000`.
+2. Abra o projeto Android no **Android Studio** e escolha o modo de conexão:
+   * **Emulador do Android Studio:** utiliza `http://10.0.2.2:8000/` (padrão do emulador para alcançar o `localhost` do PC).
+   * **Celular físico conectado via cabo USB (ADB):** rode no terminal do Android Studio para redirecionar a porta `8000` do aparelho para o computador (usando `http://localhost:8000/` no app):
+     ```powershell
+     & "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" reverse tcp:8000 tcp:8000
+     ```
+   * **Celular físico via Wi-Fi (mesma rede do PC):** configure o IPv4 local do computador (ex.: `http://192.168.0.10:8000/`).
 
 ---
 
@@ -128,9 +149,9 @@ O Vite está configurado para fazer proxy de `/api` para `http://localhost:8000`
 
 ```bash
 cd backend
-python -m pytest                # SQLite in-memory, sem PostgreSQL necessário
-python -m pytest -v             # verbose
-python -m pytest app/tests/test_deal_analyzer.py  # somente análise de deals
+python -m pytest
+python -m pytest -v
+python -m pytest app/tests/test_deal_analyzer.py
 ```
 
 ---
@@ -140,74 +161,56 @@ python -m pytest app/tests/test_deal_analyzer.py  # somente análise de deals
 ### Autenticação
 
 | Método | Endpoint | Descrição |
-|---|---|---|
-| POST | `/api/v1/auth/register` | Cadastrar novo usuário |
-| POST | `/api/v1/auth/login` | Login (form-data) |
-| POST | `/api/v1/auth/refresh` | Renovar token |
-| POST | `/api/v1/auth/logout` | Revogar token |
+| :--- | :--- | :--- |
+| `POST` | `/api/v1/auth/register` | Cadastrar novo usuário |
+| `POST` | `/api/v1/auth/login` | Login (`form-data` com e-mail e senha) |
+| `POST` | `/api/v1/auth/refresh` | Renovar `access_token` |
+| `POST` | `/api/v1/auth/logout` | Revogar `refresh_token` |
 
-### Produtos
-
-| Método | Endpoint | Descrição |
-|---|---|---|
-| GET | `/api/v1/products/search` | Busca na base local |
-| GET | `/api/v1/products/search/live` | Busca ao vivo no Mercado Livre |
-| GET | `/api/v1/products/{id}` | Detalhe do produto |
-| GET | `/api/v1/products/{id}/offers` | Ofertas do produto |
-| POST | `/api/v1/products/{id}/favorite` | Adicionar aos favoritos |
-| DELETE | `/api/v1/products/{id}/favorite` | Remover dos favoritos |
-
-### Ofertas / Deals
+### Produtos e Ofertas
 
 | Método | Endpoint | Descrição |
-|---|---|---|
-| GET | `/api/v1/deals` | Listar melhores ofertas (ranqueadas) |
-
-### IA
-
-| Método | Endpoint | Descrição |
-|---|---|---|
-| POST | `/api/v1/ai/search` | Busca com linguagem natural |
-| GET | `/api/v1/ai/analyze/{offer_id}` | Análise de deal com IA |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/products/search` | Buscar produtos com paginação |
+| `GET` | `/api/v1/products/search/live` | Busca ao vivo filtrada via SerpApi (Google Shopping) |
+| `GET` | `/api/v1/products/{id}` | Detalhe do produto |
+| `GET` | `/api/v1/products/{id}/offers` | Ofertas do produto |
+| `POST` | `/api/v1/products/{id}/favorite` | Adicionar aos favoritos |
+| `DELETE` | `/api/v1/products/{id}/favorite` | Remover dos favoritos |
+| `GET` | `/api/v1/deals` | Listar melhores ofertas ranqueadas (`pc` ou `peripherals`) |
 
 ### Usuário
 
 | Método | Endpoint | Descrição |
-|---|---|---|
-| GET | `/api/v1/users/me` | Perfil do usuário |
-| GET | `/api/v1/users/me/alerts` | Alertas de preço |
-| POST | `/api/v1/users/me/alerts` | Criar alerta |
-| DELETE | `/api/v1/users/me/alerts/{id}` | Excluir alerta |
-| GET | `/api/v1/users/me/notifications` | Notificações |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/users/me` | Dados do perfil autenticado |
+| `GET` | `/api/v1/users/me/alerts` | Listar alertas de preço |
+| `POST` | `/api/v1/users/me/alerts` | Criar alerta de preço |
+| `DELETE` | `/api/v1/users/me/alerts/{id}` | Excluir alerta de preço |
+| `GET` | `/api/v1/users/me/notifications` | Listar notificações |
 
 ---
 
 ## Arquitetura
 
 ```
-┌────────────────────────────────────────────────────────────────┐
-│  React Frontend (SPA)                                          │
-│  React Router · Tailwind CSS · Axios                           │
-└───────────────────────────────┬────────────────────────────────┘
-                                │ REST /api/v1/
-┌───────────────────────────────▼────────────────────────────────┐
-│  FastAPI Backend                                               │
-│  auth · products · deals · ai · users · admin                  │
-│  JWT auth · SQLAlchemy async · Pydantic v2                     │
-└──────┬──────────────┬──────────────────────────────────────────┘
-       │              │
-┌──────▼──────┐ ┌─────▼──────────────────────────────────────────┐
-│ PostgreSQL  │ │  External APIs                                  │
-│  (ORM)      │ │  · api.mercadolibre.com (produtos)              │
-└─────────────┘ │  · Google Gemini (IA, opcional)                │
-                └────────────────────────────────────────────────┘
-       │
-┌──────▼──────────────────────┐
-│ Celery + Redis               │
-│ · check_price_alerts (30m)   │
-│ · refresh_deals_cache (60m)  │
-│ · collect_meli_products (30m)│
-└─────────────────────────────┘
+┌───────────────────────────────┐     ┌───────────────────────────────┐
+│  React Frontend (Web SPA)     │     │  Android App (Java / Retrofit)│
+│  React · TypeScript · Vite    │     │  XML · Gson · OkHttp          │
+└───────────────┬───────────────┘     └───────────────┬───────────────┘
+                │                                     │
+                └──────────────────┬──────────────────┘
+                                   │ REST JSON (/api/v1/)
+┌──────────────────────────────────▼──────────────────────────────────┐
+│  FastAPI Backend (Python 3.12)                                      │
+│  auth · products · deals · users · admin                            │
+│  JWT Auth (bcrypt) · SQLAlchemy Async · Pydantic v2                 │
+└───────────────┬──────────────────────────────────┬──────────────────┘
+                │                                  │
+┌───────────────▼───────────────┐  ┌───────────────▼──────────────────┐
+│  SQLite (aiosqlite)           │  │  SerpApi (Google Shopping BR)    │
+│  users · favorites · alerts   │  │  Filtro hardware & periféricos   │
+└───────────────────────────────┘  └──────────────────────────────────┘
 ```
 
 ---
@@ -218,25 +221,29 @@ python -m pytest app/tests/test_deal_analyzer.py  # somente análise de deals
 .
 ├── backend/
 │   ├── app/
-│   │   ├── ai/          # Gemini AIService
-│   │   ├── api/v1/      # Routers FastAPI
-│   │   ├── core/        # Config, database, security
-│   │   ├── integrations/# MercadoLivreService
-│   │   ├── models/      # ORM SQLAlchemy
-│   │   ├── repositories/# Queries de banco
-│   │   ├── schemas/     # Pydantic schemas
-│   │   ├── services/    # DealAnalyzer
-│   │   ├── tasks/       # Celery tasks
-│   │   └── tests/       # pytest
-│   └── alembic/         # Migrations
+│   │   ├── api/v1/            # Rotas REST (auth, products, deals, users, admin)
+│   │   ├── core/              # Configurações (.env), banco async e segurança JWT
+│   │   ├── integrations/      # SerpApiShoppingService (Google Shopping BR)
+│   │   ├── models/            # Modelos ORM SQLAlchemy
+│   │   ├── repositories/      # Acesso a dados
+│   │   ├── schemas/           # Schemas Pydantic
+│   │   ├── services/          # Filtro de relevância e análise de ofertas
+│   │   └── tests/             # Testes automatizados (pytest)
+│   ├── alembic/               # Migrations
+│   ├── Dockerfile
+│   └── requirements.txt
 ├── frontend/
-│   └── src/
-│       ├── components/  # Navbar, ProductCard
-│       ├── hooks/       # useAuth, useApi
-│       ├── pages/       # 9 páginas
-│       ├── services/    # API wrappers
-│       ├── types/       # TypeScript types
-│       └── utils/       # format helpers
+│   ├── src/
+│   │   ├── components/        # Navbar, ProductCard, controles de tema/idioma
+│   │   ├── hooks/             # useAuth, useApi
+│   │   ├── i18n/              # Traduções (PT, EN, ES)
+│   │   ├── pages/             # Telas da aplicação
+│   │   ├── services/          # Cliente Axios e serviços da API
+│   │   ├── types/             # Tipagens TypeScript
+│   │   └── utils/             # Formatação de moeda e classificação
+│   ├── Dockerfile
+│   └── nginx.conf
+├── .env
 └── docker-compose.yml
 ```
 
@@ -245,44 +252,3 @@ python -m pytest app/tests/test_deal_analyzer.py  # somente análise de deals
 ## Licença
 
 MIT
-
-
-## Integração com o aplicativo Android
-
-O app Android deve consumir o backend deste projeto; ele não deve chamar a API do Mercado Livre diretamente. A busca compartilhada está disponível em `GET /api/v1/products/search/live`, e a versão web já utiliza esse mesmo backend por meio do proxy `/api`.
-
-- Web local: `http://localhost:5173`
-- Backend local: `http://localhost:8000`
-- Android Emulator: use `http://10.0.2.2:8000/` como endereço do backend (já é o padrão do app).
-- Celular físico: configure o IP LAN do computador, por exemplo `-PPROMOFINDER_API_URL=http://192.168.0.10:8000/`, mantendo ambos na mesma rede.
-
-Para iniciar o backend, copie `.env.example` para `.env`, ajuste as variáveis, execute `docker compose up --build` e aplique as migrations. O app Android e o site passam então a consultar o mesmo serviço de busca. Em produção, publique o backend em HTTPS e configure `PROMOFINDER_API_URL` com a URL HTTPS; não use o endereço do emulador.
-
-
-# codigos precisos conexão 
-
-'no terminal vs code'
-deactivate
-Remove-Item -Recurse -Force venv
-py -3.12 -m venv venv
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
-.\venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-
-
-'no terminal android studio'
-
-& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" reverse tcp:8000 tcp:8000
-
-## Pré-requisitos
-
-Antes de iniciar, tenha instalado na máquina:
-
-1. **Python 3.11 ou superior**
-2. **Node.js 18 ou superior** (com `npm`)
-3. **Android Studio** *(opcional — necessário apenas para executar o aplicativo mobile)*
-4. Uma chave gratuita da **SerpApi**:
-   * Crie uma conta gratuita em [serpapi.com](https://serpapi.com/users/sign_up).
-   * Copie a sua **Private API Key** no painel inicial.
